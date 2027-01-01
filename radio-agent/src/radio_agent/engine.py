@@ -134,6 +134,16 @@ class Engine:
         turn.save()
         turn.event('waiting_reply')
         reply = await self.client.finish_input()
+        if getattr(reply, 'no_content', False):
+            # Noise or an unintelligible fragment triggered the VAD; nothing to answer.
+            # Verified by experiment: the realtime service stops answering further rounds
+            # of the same session after a no_content round, so re-establish the session now
+            # (the next utterance opens a fresh one in connect()).
+            turn.data['transmission'] = 'not_requested'
+            turn.finish('no_speech')
+            await self.reset('no_speech')
+            self.last_activity = time.monotonic()
+            return
         data, truncated = prepare_transmission(reply, self.settings)
         path = turn.path / 'tx.wav'
         write_wav(path, data, 48000)
@@ -231,7 +241,9 @@ class Engine:
                         turn = None
                     self.journal.emit('recovering', error=self.settings.redact(exc))
                     await self.reset('turn_or_device_error')
-                    if once or isinstance(exc, (device.DeviceDisconnected, OSError)) or 'Transmit failed' in str(exc):
+                    # A reply timeout is recoverable (reconnect and keep running), not a device error.
+                    fatal = isinstance(exc, (device.DeviceDisconnected, OSError)) and not isinstance(exc, TimeoutError)
+                    if once or fatal or 'Transmit failed' in str(exc):
                         raise
                     segmenter.reset()
                     capture.close()

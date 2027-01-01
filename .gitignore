@@ -9,6 +9,7 @@ recordings/
 radio-agent/data/
 .pytest_cache/
 *.wav
+!test-question.wav
 *.pcm
 *.log
 events.jsonl
