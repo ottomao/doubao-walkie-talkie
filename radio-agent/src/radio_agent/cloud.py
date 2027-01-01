@@ -19,6 +19,7 @@ class Reply:
         self.sentence_ends = []
         self.user_final = False
         self.asr_ended = self.chat_ended = self.tts_ended = False
+        self.no_content = False
         self.question_id = self.reply_id = None
 
     @property
@@ -52,6 +53,10 @@ class Reply:
                 self.turn.save()
         elif event.event == 459:
             self.asr_ended = True
+            if body.get('no_content'):
+                # Cloud heard nothing intelligible; no chat or TTS events will follow.
+                self.no_content = True
+                self.chat_ended = self.tts_ended = True
             self.turn.event('asr_ended')
         elif event.event == 550:
             self.turn.data['assistant_text'] += body.get('content', '')
@@ -184,8 +189,16 @@ class RealtimeClient:
     async def finish_input(self):
         await self.ws.send(encode(400, {}, self.session_id))
         self.reply.turn.event('input_committed')
-        result = await asyncio.wait_for(self.collector, self.settings.reply_timeout_seconds)
+        try:
+            result = await asyncio.wait_for(self.collector, self.settings.reply_timeout_seconds)
+        except TimeoutError:
+            # TimeoutError is an OSError subclass on Python 3.11+, and str() is empty; wrap it.
+            raise CloudError(
+                f'No complete reply within {self.settings.reply_timeout_seconds:g} seconds') from None
         self.collector = None
+        if result.no_content:
+            result.turn.event('no_speech_detected')
+            return result
         if not result.audio:
             raise CloudError('Cloud returned no reply audio')
         if not result.user_final:
